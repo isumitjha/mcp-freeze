@@ -66,6 +66,9 @@ elif (tool, command) == ("npm", "ci"):
             (cwd / "node_modules" / ".bin").mkdir(exist_ok=True)
             link = cwd / "node_modules" / ".bin" / bin_name
             link.symlink_to(f"../{name}/{target}")
+elif (tool, command) == ("npm", "rebuild"):
+    for name in [arg for arg in rest if not arg.startswith("-")]:
+        (cwd / "node_modules" / name / "built.txt").write_text("ran its install script")
 elif (tool, command) == ("uv", "venv"):
     (cwd / rest[-1]).mkdir()
     (cwd / rest[-1] / "pyvenv.cfg").write_text("home = /usr/bin\nversion_info = 3.13\n")
