@@ -41,7 +41,7 @@ from mcp_freeze.install import (
     versions,
 )
 
-COMMANDS = ("plan", "apply", "update", "check")
+COMMANDS = ("plan", "apply", "update", "check", "restore")
 # Each server is installed into a folder named after it, so the name must be a plain file name.
 FOLDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
@@ -272,6 +272,25 @@ def check(config: Config, cooldown: int) -> int:
     return status
 
 
+def restore(config: Config, name: str) -> int:
+    label = one_line(name)
+    entry = next((entry for _, server, entry in servers(config.data) if server == name), None)
+    if entry is None:
+        raise FreezeError(f"{config.path} has no server named {label}")
+    install = frozen_install(entry)
+    if not install:
+        raise FreezeError(f"{label} is not frozen by mcp-freeze")
+    args = entry.get("args", [])
+    if not isinstance(args, list):
+        raise FreezeError(f"the args of {label} are not a list")
+    entry["command"], entry["args"] = install.launcher[0], [*install.launcher[1:], *args]
+    backup = save(config, config.data)
+    say(f"{label}: launched with {one_line(' '.join(install.launcher))} again.")
+    say(f"Its install stays in {install.path}; apply uses it again for the same command.")
+    say(f"Backup of the previous file: {backup}")
+    return 0
+
+
 def days(value: str) -> int:
     if not (value.isascii() and value.isdigit()) or int(value) > 3650:
         raise argparse.ArgumentTypeError("must be a whole number of days from 0 to 3650")
@@ -321,6 +340,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "check", parents=[target, cooldown], help="compare each lockfile with a fresh resolve"
     )
+    restorer = commands.add_parser(
+        "restore", parents=[target], help="launch one server with npx or uvx again"
+    )
+    restorer.add_argument("name", help="the server's name in the config")
     args = parser.parse_args(argv)
     # Closing the terminal or a plain kill should roll back like Ctrl-C does.
     previous = {
@@ -334,6 +357,8 @@ def main(argv: list[str] | None = None) -> int:
             return apply(config, args.dir.resolve(), args.cooldown)
         if args.command == "update":
             return update(config, args.name, args.cooldown, args.yes)
+        if args.command == "restore":
+            return restore(config, args.name)
         return check(config, args.cooldown)
     except (ConfigError, FreezeError, OSError) as exc:
         parser.exit(2, printable(f"mcp-freeze: {exc}\n"))

@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `restore NAME` launches a frozen server with its original npx or uvx command again, keeps its current arguments and `env`, and backs up the config first. The install folder stays, so `apply` can reuse it.
+
 ## [0.1.0]
 
 ### Added

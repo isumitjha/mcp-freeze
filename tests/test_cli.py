@@ -799,3 +799,46 @@ def test_error_messages_are_printable(tmp_path, capsys):
     assert exc.value.code == 2
     err = capsys.readouterr().err
     assert "\x1b" not in err and "missing[2J.json" in err
+
+
+def test_restore_puts_back_the_launch_command(tmp_path, frozen, calls, state, capsys):
+    data = json.loads(frozen.read_text())
+    data["mcpServers"]["github"]["args"].append("--read-only")
+    data["mcpServers"]["github"]["env"]["GITHUB_HOST"] = "github.example.com"
+    frozen.write_text(json.dumps(data, indent=2))
+    capsys.readouterr()
+    assert run("restore", frozen, "github") == 0
+    assert entries(frozen)["github"] == {
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-github", "--toolsets", "repos", "--read-only"],
+        "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": SECRET, "GITHUB_HOST": "github.example.com"},
+    }
+    assert entries(frozen)["fetch"]["command"].endswith("/.venv/bin/mcp-server-fetch")
+    out = capsys.readouterr().out
+    assert "github: launched with npx -y @modelcontextprotocol/server-github again." in out
+    assert SECRET not in out
+    assert len(list(state.iterdir())) == 2
+    assert (tmp_path / "frozen/github/package-lock.json").exists()
+
+
+def test_freezing_a_restored_server_again_reuses_its_install(tmp_path, frozen, calls, capsys):
+    before = entries(frozen)["fetch"]
+    assert run("restore", frozen, "fetch") == 0
+    assert entries(frozen)["fetch"] == SERVERS["fetch"]
+    count = len(calls())
+    assert run("apply", frozen, "--dir", tmp_path / "frozen") == 0
+    assert entries(frozen)["fetch"] == before
+    assert len(calls()) == count
+
+
+@pytest.mark.parametrize(
+    ("name", "message"), [("nope", "no server named nope"), ("postgres", "postgres is not frozen")]
+)
+def test_restore_needs_a_frozen_server(tmp_path, frozen, calls, state, name, message, capsys):
+    before = frozen.read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        run("restore", frozen, name)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+    assert frozen.read_bytes() == before
+    assert len(list(state.iterdir())) == 1
