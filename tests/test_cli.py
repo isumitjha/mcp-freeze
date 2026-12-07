@@ -113,6 +113,7 @@ def test_apply_freezes_npx_and_uvx_servers(tmp_path, config, calls, capsys):
         "server": "memory",
         "launcher": ["npx", "-y", "@modelcontextprotocol/server-memory@2025.4.25"],
         "complete": True,
+        "scripts": [],
     }
     out = capsys.readouterr().out
     assert f"memory: 2 packages locked in {frozen / 'memory/package-lock.json'}" in out
@@ -842,3 +843,69 @@ def test_restore_needs_a_frozen_server(tmp_path, frozen, calls, state, name, mes
     assert message in capsys.readouterr().err
     assert frozen.read_bytes() == before
     assert len(list(state.iterdir())) == 1
+
+
+def test_install_scripts_run_only_for_allowed_packages(tmp_path, config, calls, capsys):
+    allowed = ["--allow-scripts", "fake-transitive", "--allow-scripts", "not-in-any-lockfile"]
+    assert run("apply", config, "--dir", tmp_path / "frozen", *allowed) == 0
+    rebuilds = [(call["cwd"], call["args"]) for call in calls() if call["args"][0] == "rebuild"]
+    assert rebuilds == [
+        (str(tmp_path / f"frozen/{name}"), ["rebuild", "--ignore-scripts=false", "fake-transitive"])
+        for name in ("memory", "github")
+    ]
+    install = tmp_path / "frozen/github"
+    assert (install / "node_modules/fake-transitive/built.txt").exists()
+    assert not (install / "node_modules/@modelcontextprotocol/server-github/built.txt").exists()
+    assert json.loads((install / "mcp-freeze.json").read_text())["scripts"] == ["fake-transitive"]
+    assert "github: ran the install scripts of fake-transitive" in capsys.readouterr().out
+
+
+def test_update_runs_the_allowed_scripts_again(tmp_path, config, calls, monkeypatch):
+    allowed = ["--allow-scripts", "fake-transitive"]
+    assert run("apply", config, "--dir", tmp_path / "frozen", *allowed) == 0
+    monkeypatch.setenv("FAKE_VERSION", "2.0.0")
+    count = len(calls())
+    assert run("update", config, "memory", "--yes") == 0
+    assert ["rebuild", "--ignore-scripts=false", "fake-transitive"] in [
+        call["args"] for call in calls()[count:]
+    ]
+    assert (tmp_path / "frozen/memory/node_modules/fake-transitive/built.txt").exists()
+
+
+def test_scripts_can_be_allowed_for_a_frozen_server(tmp_path, frozen, calls, monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+    assert run("update", frozen, "memory", "--allow-scripts", "fake-transitive") == 0
+    out = capsys.readouterr().out
+    assert "memory: the install scripts of fake-transitive have not run in it yet" in out
+    assert "Reinstall it? [y/N]" in out
+    marker = json.loads((tmp_path / "frozen/memory/mcp-freeze.json").read_text())
+    assert marker["scripts"] == ["fake-transitive"]
+    assert run("update", frozen, "memory", "--allow-scripts", "fake-transitive") == 0
+    assert "memory is up to date." in capsys.readouterr().out
+
+
+def test_a_failed_install_script_leaves_the_server_as_it_was(tmp_path, config, calls, monkeypatch):
+    monkeypatch.setenv("FAKE_FAIL", "npm rebuild")
+    servers = {"memory": SERVERS["memory"]}
+    config = write_config(tmp_path, servers)
+    assert run("apply", config, "--dir", tmp_path / "f", "--allow-scripts", "fake-transitive") == 1
+    assert entries(config) == servers
+    assert list((tmp_path / "f").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["update", "{config}", "fetch", "--allow-scripts", "x"], "only applies to servers installed with npm"),
+        (["apply", "{config}", "--dir", "{dir}", "--allow-scripts", "../x"], "must be an npm package name"),
+        (["apply", "{config}", "--dir", "{dir}", "--allow-scripts", "--ignore-scripts"], "expected one argument"),
+    ],
+)  # fmt: skip
+def test_allow_scripts_takes_npm_package_names(tmp_path, frozen, calls, args, message, capsys):
+    count = len(calls())
+    values = {"config": frozen, "dir": tmp_path / "frozen"}
+    with pytest.raises(SystemExit) as exc:
+        run(*[arg.format(**values) for arg in args])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+    assert len(calls()) == count

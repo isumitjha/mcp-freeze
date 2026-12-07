@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp_freeze.config import (
+    NPM_NAME,
     Config,
     ConfigError,
     Launcher,
@@ -143,7 +144,7 @@ def plan(config: Config, directory: Path) -> int:
     return 1 if found.freeze else 0
 
 
-def apply(config: Config, directory: Path, cooldown: int) -> int:
+def apply(config: Config, directory: Path, cooldown: int, allowed: tuple[str, ...]) -> int:
     found = survey(config, directory)
     table("Left alone", found.alone)
     if not found.freeze:
@@ -164,8 +165,11 @@ def apply(config: Config, directory: Path, cooldown: int) -> int:
                 say(f"{label}: using the finished install in {path}")
             else:
                 say(f"{label}: installing {', '.join(launcher.requirements)} with {launcher.kind}")
-                command = freeze(launcher, name, path, before)
+                command = freeze(launcher, name, path, before, allowed)
             packages = len(versions(launcher.kind, path))
+            marker = read_marker(path)
+            if marker and marker.get("scripts"):
+                say(f"{label}: ran the install scripts of {', '.join(marker['scripts'])}")
         except (FreezeError, OSError) as exc:
             say(f"{label}: not frozen: {exc}", error=True)
             failed += 1
@@ -197,7 +201,7 @@ def confirm(question: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
-def update(config: Config, name: str, cooldown: int, yes: bool) -> int:
+def update(config: Config, name: str, cooldown: int, yes: bool, allowed: tuple[str, ...]) -> int:
     label = one_line(name)
     entry = next((entry for _, server, entry in servers(config.data) if server == name), None)
     if entry is None:
@@ -205,6 +209,8 @@ def update(config: Config, name: str, cooldown: int, yes: bool) -> int:
     install = frozen_install(entry)
     if not install:
         raise FreezeError(f"{label} is not frozen by mcp-freeze; see mcp-freeze plan")
+    if allowed and install.kind != "npm":
+        raise FreezeError("--allow-scripts only applies to servers installed with npm")
     check_folder(install.path.parent)
     if extra := foreign(install.path, install.kind):
         names = one_line(", ".join(extra))
@@ -212,11 +218,15 @@ def update(config: Config, name: str, cooldown: int, yes: bool) -> int:
     command = entry["command"]
     with tempfile.TemporaryDirectory(prefix="mcp-freeze-") as workdir:
         fresh = resolve(install, cutoff(cooldown), Path(workdir))
-        changes = diff(versions(install.kind, install.path), versions(install.kind, fresh))
+        resolved = versions(install.kind, fresh)
+        changes = diff(versions(install.kind, install.path), resolved)
+        new = sorted((set(allowed) & resolved.keys()) - set(install.scripts))
         if changes:
             say(f"{label}: {count(len(changes), 'change')}")
             for line in changes:
                 say(f"  {line}")
+        elif new:
+            say(f"{label}: the install scripts of {', '.join(new)} have not run in it yet")
         elif install.complete and os.path.exists(command):
             say(f"{label} is up to date.")
             return 0
@@ -227,7 +237,7 @@ def update(config: Config, name: str, cooldown: int, yes: bool) -> int:
             say("Nothing changed.")
             return 1
         try:
-            reinstall(install, fresh, command)
+            reinstall(install, fresh, command, tuple({*install.scripts, *allowed}))
         except (FreezeError, OSError) as exc:
             message = f"{label} was not updated, the previous install is unchanged: {exc}"
             raise FreezeError(message) from exc
@@ -291,6 +301,12 @@ def restore(config: Config, name: str) -> int:
     return 0
 
 
+def npm_package(value: str) -> str:
+    if not re.fullmatch(NPM_NAME, value):
+        raise argparse.ArgumentTypeError("must be an npm package name, such as better-sqlite3")
+    return value
+
+
 def days(value: str) -> int:
     if not (value.isascii() and value.isdigit()) or int(value) > 3650:
         raise argparse.ArgumentTypeError("must be a whole number of days from 0 to 3650")
@@ -329,11 +345,22 @@ def main(argv: list[str] | None = None) -> int:
     directory.add_argument(
         "--dir", required=True, type=Path, help="where to install the servers, one folder each"
     )
+    scripts = argparse.ArgumentParser(add_help=False)
+    scripts.add_argument(
+        "--allow-scripts",
+        action="append",
+        default=[],
+        type=npm_package,
+        metavar="PACKAGE",
+        help="run the install scripts of this npm package, such as a native addon (repeatable)",
+    )
     parents = [target, directory]
     commands.add_parser("plan", parents=parents, help="show what apply would change")
-    commands.add_parser("apply", parents=[*parents, cooldown], help="freeze the servers")
+    commands.add_parser("apply", parents=[*parents, cooldown, scripts], help="freeze the servers")
     updater = commands.add_parser(
-        "update", parents=[target, cooldown], help="re-resolve one server and install the result"
+        "update",
+        parents=[target, cooldown, scripts],
+        help="re-resolve one server and install the result",
     )
     updater.add_argument("name", help="the server's name in the config")
     updater.add_argument("--yes", action="store_true", help="install without asking")
@@ -354,9 +381,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "plan":
             return plan(config, args.dir.resolve())
         if args.command == "apply":
-            return apply(config, args.dir.resolve(), args.cooldown)
+            return apply(config, args.dir.resolve(), args.cooldown, tuple(args.allow_scripts))
         if args.command == "update":
-            return update(config, args.name, args.cooldown, args.yes)
+            return update(config, args.name, args.cooldown, args.yes, tuple(args.allow_scripts))
         if args.command == "restore":
             return restore(config, args.name)
         return check(config, args.cooldown)

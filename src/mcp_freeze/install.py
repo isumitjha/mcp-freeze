@@ -37,6 +37,7 @@ class Install:
     server: str
     launcher: tuple[str, ...]  # what the server was launched with before
     complete: bool  # False if an install stopped before it finished
+    scripts: tuple[str, ...]  # npm packages whose install scripts were allowed to run
 
 
 def read_marker(path: Path) -> dict[str, Any] | None:
@@ -56,6 +57,8 @@ def read_marker(path: Path) -> dict[str, Any] | None:
         and isinstance(marker.get("launcher"), list)
         and all(isinstance(arg, str) for arg in marker["launcher"])
         and isinstance(marker.get("complete"), bool)
+        and isinstance(marker.get("scripts", []), list)
+        and all(isinstance(name, str) for name in marker.get("scripts", []))
     )
     return marker if valid else None
 
@@ -68,8 +71,14 @@ def find(command: str) -> Install | None:
     marker = read_marker(path.parents[2])
     if not marker or path.parts[-3:-1] != BIN[marker["kind"]]:
         return None
-    launcher = tuple(marker["launcher"])
-    return Install(path.parents[2], marker["kind"], marker["server"], launcher, marker["complete"])
+    return Install(
+        path=path.parents[2],
+        kind=marker["kind"],
+        server=marker["server"],
+        launcher=tuple(marker["launcher"]),
+        complete=marker["complete"],
+        scripts=tuple(marker.get("scripts", [])),  # absent in installs made by 0.1.0
+    )
 
 
 def lost(command: str) -> Path | None:
@@ -262,10 +271,25 @@ def build[T](path: Path, populate: Callable[[Path], T]) -> T:
 
 
 def write_marker(
-    path: Path, kind: str, server: str, launcher: tuple[str, ...], complete: bool
+    path: Path,
+    kind: str,
+    server: str,
+    launcher: tuple[str, ...],
+    complete: bool,
+    scripts: tuple[str, ...] = (),
 ) -> None:
     marker = {"kind": kind, "server": server, "launcher": list(launcher), "complete": complete}
-    write_json(path / MARKER, marker)
+    write_json(path / MARKER, {**marker, "scripts": list(scripts)})
+
+
+def run_scripts(path: Path, allowed: tuple[str, ...]) -> tuple[str, ...]:
+    """Run the install scripts of the `allowed` npm packages that the install at `path` has, and
+    of no other package; return their names. npm rebuild skips names that are not installed
+    without a word, so only those in the lockfile are named."""
+    present = tuple(sorted(set(allowed) & versions("npm", path).keys()))
+    if present:
+        run("npm", "rebuild", "--ignore-scripts=false", *present, cwd=path)
+    return present
 
 
 def installed_command(launcher: Launcher, path: Path) -> Path:
@@ -296,8 +320,11 @@ def pyproject(requirements: tuple[str, ...], python: str) -> str:
     )
 
 
-def freeze(launcher: Launcher, server: str, path: Path, before: str | None) -> Path:
-    """Install `launcher`'s packages into `path`; return the command that starts the server."""
+def freeze(
+    launcher: Launcher, server: str, path: Path, before: str | None, allowed: tuple[str, ...] = ()
+) -> Path:
+    """Install `launcher`'s packages into `path`; return the command that starts the server.
+    Only the install scripts of `allowed` npm packages run."""
 
     def populate(path: Path) -> Path:
         # The marker comes first, so a later run knows that an unfinished install is its own.
@@ -314,8 +341,9 @@ def freeze(launcher: Launcher, server: str, path: Path, before: str | None) -> P
             (path / "pyproject.toml").write_text(pyproject(launcher.requirements, version))
         lock(launcher.kind, path, before)
         sync(launcher.kind, path)
+        scripts = run_scripts(path, allowed) if launcher.kind == "npm" else ()
         command = installed_command(launcher, path)
-        write_marker(path, launcher.kind, server, launcher.prefix, complete=True)
+        write_marker(path, launcher.kind, server, launcher.prefix, complete=True, scripts=scripts)
         return command
 
     return build(path, populate)
@@ -331,16 +359,19 @@ def resolve(install: Install, before: str | None, workdir: Path) -> Path:
     return fresh
 
 
-def reinstall(install: Install, fresh: Path, command: str) -> None:
-    """Replace `install` with the lockfile in `fresh`; keep the old one if anything fails."""
+def reinstall(install: Install, fresh: Path, command: str, allowed: tuple[str, ...]) -> None:
+    """Replace `install` with the lockfile in `fresh`; keep the old one if anything fails. Only
+    the install scripts of `allowed` npm packages run."""
 
     def populate(path: Path) -> None:
         write_marker(path, install.kind, install.server, install.launcher, complete=False)
         for name in (MANIFEST[install.kind], LOCKFILE[install.kind]):
             shutil.copyfile(fresh / name, path / name)
         sync(install.kind, path)
+        scripts = run_scripts(path, allowed) if install.kind == "npm" else ()
         if not os.path.exists(command):
             raise FreezeError(f"the new install has no {Path(command).name}")
-        write_marker(path, install.kind, install.server, install.launcher, complete=True)
+        marker = (install.kind, install.server, install.launcher)
+        write_marker(path, *marker, complete=True, scripts=scripts)
 
     build(install.path, populate)

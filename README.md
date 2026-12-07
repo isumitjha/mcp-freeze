@@ -92,6 +92,8 @@ Its install stays in /home/me/mcp-servers/memory; apply uses it again for the sa
 Backup of the previous file: /home/me/.local/state/mcp-freeze/backups/.cursor-mcp.json.20261205T091000.bak
 ```
 
+Some npm packages, such as `better-sqlite3`, build or download a native binary in an install script, which does not run with scripts off. `--allow-scripts PACKAGE` (for `apply` and `update`, repeatable) runs the install scripts of that package after the locked install, with `npm rebuild`, and of no other package. It is recorded in the install, so `update` runs them again. For a server that is already frozen, `update NAME --allow-scripts PACKAGE` reinstalls it with the scripts.
+
 `--cooldown DAYS` (for `apply`, `update` and `check`; default 7) only uses versions published at least that many days ago, which keeps a freshly published malicious release out until it has had time to be noticed and pulled. A server pinned to a newer version fails with npm's or uv's explanation; wait, or pass `--cooldown 0`.
 
 | Exit code | Meaning |
@@ -119,7 +121,7 @@ Each server gets its own folder, `DIR/NAME`:
 
 - **npm.** A `package.json` lists the package with the version from the launch command. `npm install --package-lock-only --ignore-scripts --before=DATE` writes `package-lock.json`, then `npm ci --ignore-scripts` installs exactly that lockfile and checks every package against its integrity hash. The new command is the executable that npx would have run, in `node_modules/.bin`.
 - **uv.** `uv venv` creates `.venv`, with uvx's `--python` if it had one. A `pyproject.toml` lists the package (`--from`, or the package uvx ran) and any `--with` packages, and limits Python to that interpreter's minor version, so the lock fits the Python that runs the server. `uv lock --no-build --exclude-newer DATE` writes `uv.lock`, and `uv sync --frozen --no-build` installs it. The new command is in `.venv/bin`.
-- **`mcp-freeze.json`** marks the folder as made by `mcp-freeze`, records the command the server was launched with, without the server's own arguments, and whether the install finished.
+- **`mcp-freeze.json`** marks the folder as made by `mcp-freeze`, records the command the server was launched with, without the server's own arguments, whether the install finished, and which packages' install scripts ran.
 
 Starting a frozen server runs neither npm nor uv: nothing is resolved or downloaded at start. The cooldown is the same cutoff time for both tools, `DAYS` days before now. For npm it is passed as `--before`, which every npm version since 7 understands, so an older npm cannot skip it.
 
@@ -131,14 +133,14 @@ An install folder holds only those files, and `mcp-freeze` refuses to replace on
 - **Backup first.** Before writing, `apply` saves the file as it was in `~/.local/state/mcp-freeze/backups/` (or `$XDG_STATE_HOME/mcp-freeze/backups/`), named after its folder and file with a timestamp. The folder and the backups are readable only by you, because a backup holds the same secrets as the config. They are not kept next to the config, where a project's config could carry them into git. The new file is written to a temporary file and renamed into place, with the config's permissions; a symlinked config is written at its target, so the link stays. If the file changed while `mcp-freeze` ran, nothing is written.
 - **Unknown servers are untouched.** Anything not started with npx or uvx, an npx or uvx option it does not know, a package that is not a plain registry name (git URLs, tarballs, local paths, aliases), a server whose `env` configures npm (`npm_config_*`) or uv (`UV_*`) or that sets `cwd`, since those can make npx or uvx install from another registry or folder, a config key that cannot be a folder name, or two servers that would share a folder: each is listed with the reason and left as it is.
 - **Secrets stay where they are.** `env` values are never printed, logged, copied into an install or passed to npm or uv; npm and uv run with your own environment and configuration. The server's arguments, which can hold a connection string, are never printed either, and neither is a package spec that was refused, since a URL can carry a token.
-- **No install scripts, no builds.** `npm --ignore-scripts` and uv's `--no-build` mean no package code runs during the install.
+- **No install scripts, no builds.** `npm --ignore-scripts` and uv's `--no-build` mean no package code runs during the install, except the install scripts of npm packages you name with `--allow-scripts`.
 - **Folders.** Each install goes into `DIR/NAME`, where NAME has only letters, digits, `.`, `_` and `-` and does not start with `.`, so it cannot point outside `DIR`. An existing `DIR/NAME` is only replaced if `mcp-freeze` made it for the same server launched the same way and it holds nothing but the install; a symlink, a folder without the marker, another server's install, an install of another launch command or a folder with other files in it is left alone. `DIR` must be yours and not writable by other users, and no folder above it may let another user rename it (sticky folders such as `/tmp` are fine), since they could otherwise swap in their own code.
 - **Failures roll back.** A failed install is removed and its server keeps its old command. When `update` (or a repeated `apply`) replaces an install, the old one is moved aside first and put back if the new one fails or the run is interrupted with Ctrl-C, by closing the terminal or with SIGTERM. Only a kill that cannot be caught, such as `kill -9`, can leave the old install aside as `DIR/.NAME.old-*`; the marker then shows the new install as unfinished, `check` reports it and `update` reinstalls it after asking.
 - **Fixed programs.** `npm` and `uv` are only run from absolute `PATH` entries, never from `.` or another relative entry, with an argument list instead of a shell, no stdin and a 10-minute timeout per command. Control characters are dropped from everything printed.
 
 ## Limits
 
-- **Native addons.** Packages that build or download a binary in an install script, such as `better-sqlite3`, do not work with scripts off, and Python packages published only as source cannot be installed without a build. Such a server fails to freeze, with npm's or uv's message, and keeps its old command.
+- **Native addons.** Python packages published only as source cannot be installed without a build, so such a server fails to freeze, with uv's message, and keeps its old command. npm packages that build or download a binary in an install script need `--allow-scripts` (see above).
 - **Platforms.** macOS and Linux. Windows configs that start npx through `cmd /c` are left alone.
 - **One machine.** The config gets the absolute path of each install, so a config that is shared between machines, or committed in a project for others to use, only works where that path exists. Run `mcp-freeze` on each machine instead.
 - **Python.** A uv install uses the interpreter it was created with. If that Python is uninstalled, delete the install's `.venv` and run `update`.
@@ -158,7 +160,6 @@ Tests run every command against stand-ins for `npm` and `uv` that record their a
 
 ## Roadmap
 
-- Install scripts for named npm packages that need them, such as native addons
 - Freeze only some of the servers in a config
 
 ## License
