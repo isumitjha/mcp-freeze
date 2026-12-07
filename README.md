@@ -83,11 +83,20 @@ fetch: installed. Restart the client to run the new versions.
 
 `+` marks an added package, `-` a removed one and `~` a changed version. `update --yes` installs without asking. Both resolve the version the server was launched with, such as `latest` or `==2025.4.7`; to move a pinned server to a new release, edit the version in its `package.json` or `pyproject.toml` in the install folder, then run `update`.
 
+`restore NAME` undoes freezing one server: it is launched with the command it had before again, followed by its current arguments, and its `env` and the rest of its entry stay as they are. The config is backed up first. The install folder stays, so a later `apply` points the server at it again without resolving anything.
+
+```console
+$ mcp-freeze restore ~/.cursor/mcp.json memory
+memory: launched with npx -y @modelcontextprotocol/server-memory again.
+Its install stays in /home/me/mcp-servers/memory; apply uses it again for the same command.
+Backup of the previous file: /home/me/.local/state/mcp-freeze/backups/.cursor-mcp.json.20261205T091000.bak
+```
+
 `--cooldown DAYS` (for `apply`, `update` and `check`; default 7) only uses versions published at least that many days ago, which keeps a freshly published malicious release out until it has had time to be noticed and pulled. A server pinned to a newer version fails with npm's or uv's explanation; wait, or pass `--cooldown 0`.
 
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | Nothing left to do: nothing to freeze (`plan`), every server was frozen (`apply`), installed or already up to date (`update`), every lockfile matches a fresh resolve (`check`) |
+| 0 | Nothing left to do: nothing to freeze (`plan`), every server was frozen (`apply`), installed or already up to date (`update`), every lockfile matches a fresh resolve (`check`), the server was restored (`restore`) |
 | 1 | Something is left: servers to freeze (`plan`), a server could not be frozen (`apply`), the prompt was declined (`update`), changes or an unfinished or missing install (`check`) |
 | 2 | Invalid options or config, an unknown or unfrozen server, a failed resolve or install in `update` or `check`, or an install folder that other users can change |
 | 130 | Interrupted (Ctrl-C, the terminal closed, or SIGTERM); an install in progress was rolled back |
@@ -149,7 +158,6 @@ Tests run every command against stand-ins for `npm` and `uv` that record their a
 
 ## Roadmap
 
-- Undo freezing a single server
 - Install scripts for named npm packages that need them, such as native addons
 - Freeze only some of the servers in a config
 
