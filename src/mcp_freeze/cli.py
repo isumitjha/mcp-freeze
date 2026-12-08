@@ -104,9 +104,15 @@ def finished(path: Path) -> bool:
     return bool(marker and marker["complete"])
 
 
-def survey(config: Config, directory: Path) -> Survey:
+def survey(config: Config, directory: Path, only: tuple[str, ...]) -> Survey:
+    """What plan and apply would do with each server, or with those in `only` if it is given."""
+    names = {name for _, name, _ in servers(config.data)}
+    if missing := [one_line(name) for name in only if name not in names]:
+        raise FreezeError(f"{config.path} has no server named {', '.join(missing)}")
     found = Survey()
     for section, name, entry in servers(config.data):
+        if only and name not in only:
+            continue
         command = entry.get("command") if isinstance(entry, dict) else None
         gone = lost(command) if isinstance(command, str) else None
         launcher = parse(entry)
@@ -129,8 +135,8 @@ def survey(config: Config, directory: Path) -> Survey:
     return found
 
 
-def plan(config: Config, directory: Path) -> int:
-    found = survey(config, directory)
+def plan(config: Config, directory: Path, only: tuple[str, ...]) -> int:
+    found = survey(config, directory, only)
     rows = [
         (name, f"{how.kind:<3}  {', '.join(how.requirements)}{' (installed there)' * done}")
         for _, name, how, done in found.freeze
@@ -144,8 +150,14 @@ def plan(config: Config, directory: Path) -> int:
     return 1 if found.freeze else 0
 
 
-def apply(config: Config, directory: Path, cooldown: int, allowed: tuple[str, ...]) -> int:
-    found = survey(config, directory)
+def apply(
+    config: Config,
+    directory: Path,
+    only: tuple[str, ...],
+    cooldown: int,
+    allowed: tuple[str, ...],
+) -> int:
+    found = survey(config, directory, only)
     table("Left alone", found.alone)
     if not found.freeze:
         say("Nothing to freeze.")
@@ -345,6 +357,13 @@ def main(argv: list[str] | None = None) -> int:
     directory.add_argument(
         "--dir", required=True, type=Path, help="where to install the servers, one folder each"
     )
+    directory.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="only this server, as named in the config (repeatable)",
+    )
     scripts = argparse.ArgumentParser(add_help=False)
     scripts.add_argument(
         "--allow-scripts",
@@ -379,9 +398,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load(args.config)
         if args.command == "plan":
-            return plan(config, args.dir.resolve())
+            return plan(config, args.dir.resolve(), tuple(args.only))
         if args.command == "apply":
-            return apply(config, args.dir.resolve(), args.cooldown, tuple(args.allow_scripts))
+            only, allowed = tuple(args.only), tuple(args.allow_scripts)
+            return apply(config, args.dir.resolve(), only, args.cooldown, allowed)
         if args.command == "update":
             return update(config, args.name, args.cooldown, args.yes, tuple(args.allow_scripts))
         if args.command == "restore":
