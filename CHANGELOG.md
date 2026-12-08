@@ -8,6 +8,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - `restore NAME` launches a frozen server with its original npx or uvx command again, keeps its current arguments and `env`, and backs up the config first. The install folder stays, so `apply` can reuse it.
 - `--allow-scripts PACKAGE` (repeatable) for `apply` and `update` runs the install scripts of the named npm packages, such as native addons, after the locked install and only for packages in the lockfile. The names are recorded in the install, and `update` runs them again.
+- `--only NAME` (repeatable) limits `plan` and `apply` to the named servers. An unknown name is an error before anything is installed.
 
 ## [0.1.0]
 

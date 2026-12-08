@@ -909,3 +909,40 @@ def test_allow_scripts_takes_npm_package_names(tmp_path, frozen, calls, args, me
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
     assert len(calls()) == count
+
+
+def test_only_limits_plan_and_apply_to_named_servers(tmp_path, config, calls, capsys):
+    assert run("plan", config, "--dir", tmp_path / "frozen", "--only", "fetch") == 1
+    assert capsys.readouterr().out.splitlines() == [
+        f"Would freeze into {tmp_path / 'frozen'}:",
+        "  fetch  uv   mcp-server-fetch==2025.4.7",
+    ]
+    assert run("apply", config, "--dir", tmp_path / "frozen", "--only", "fetch") == 0
+    assert {call["tool"] for call in calls()} == {"uv"}
+    servers = entries(config)
+    assert servers["fetch"]["command"].endswith("/.venv/bin/mcp-server-fetch")
+    assert {name: servers[name] for name in servers if name != "fetch"} == {
+        name: entry for name, entry in SERVERS.items() if name != "fetch"
+    }
+    assert [p.name for p in (tmp_path / "frozen").iterdir()] == ["fetch"]
+
+
+def test_only_can_be_repeated_and_shows_why_a_named_server_is_left_alone(tmp_path, config, calls, capsys):  # fmt: skip
+    only = ["--only", "memory", "--only", "postgres"]
+    assert run("plan", config, "--dir", tmp_path / "frozen", *only) == 1
+    out = capsys.readouterr().out
+    assert "  memory  npm  @modelcontextprotocol/server-memory@2025.4.25" in out
+    assert "postgres  launched with docker, not npx or uvx" in out
+    assert "github" not in out and "fetch" not in out
+
+
+@pytest.mark.parametrize("command", ["plan", "apply"])
+def test_only_with_an_unknown_name_changes_nothing(tmp_path, config, calls, command, capsys):
+    before = config.read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        run(command, config, "--dir", tmp_path / "frozen", "--only", "fetch", "--only", "nope")
+    assert exc.value.code == 2
+    assert "has no server named nope" in capsys.readouterr().err
+    assert config.read_bytes() == before
+    assert calls() == []
+    assert not (tmp_path / "frozen").exists()

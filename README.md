@@ -63,6 +63,8 @@ becomes:
 }
 ```
 
+`--only NAME` (for `plan` and `apply`, repeatable) limits both to the named servers; the others are neither listed nor changed. A name that is not in the config is an error, before anything is installed.
+
 Restart the client to start the frozen servers. Running `apply` again changes nothing: servers that already run from an install made by `mcp-freeze` are listed as frozen. If you restore the config backup and run `apply` again, servers whose finished install is still in `DIR` are pointed back at it, with the same lockfile, instead of being resolved again.
 
 `check` resolves each frozen server again, in a temporary folder, and compares the result with its lockfile. `update NAME` shows the same diff for one server and, once you confirm, installs it:
@@ -157,10 +159,6 @@ uv run pytest
 ```
 
 Tests run every command against stand-ins for `npm` and `uv` that record their arguments and fake just enough of their output, so they need no network. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- Freeze only some of the servers in a config
 
 ## License
 
